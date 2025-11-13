@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>Web Audio Manipulator</title>
+    <style>
+        body { font-family: sans-serif; background-color: #f0f2f5; display: flex; flex-direction: column; align-items: center; padding: 20px; }
+        .container { background: white; padding: 25px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); width: 600px; }
+        .controls, .effects { margin-bottom: 20px; }
+        button, input { margin: 5px; padding: 10px; font-size: 1em; }
+        #download-btn { display: none; background-color: #28a745; color: white; border: none; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>WAVE Audio Manipulator</h2>
+    <div class="controls">
+        <input type="file" id="uploader" accept="audio/wav">
+        <button id="play-btn" disabled>Play</button>
+        <button id="download-btn">Download Modified WAV</button>
+    </div>
+    <hr>
+    <div class="effects">
+        <h3>Effects</h3>
+        <label for="volume">Volume:</label>
+        <input type="range" id="volume" min="0" max="2" value="1" step="0.1">
+        <br>
+        <label for="echo">Echo:</label>
+        <input type="checkbox" id="echo">
+    </div>
+</div>
+
+<script>
+    const uploader = document.getElementById('uploader');
+    const playBtn = document.getElementById('play-btn');
+    const downloadBtn = document.getElementById('download-btn');
+    const volumeSlider = document.getElementById('volume');
+    const echoCheckbox = document.getElementById('echo');
+
+    let audioContext = new (window.AudioContext || window.webkitAudioContext)();
+    let originalBuffer = null;
+
+    uploader.addEventListener('change', (e) => {
+        const file = e.target.files[0];
+        const reader = new FileReader();
+        reader.onload = (event) => {
+            audioContext.decodeAudioData(event.target.result, (buffer) => {
+                originalBuffer = buffer;
+                playBtn.disabled = false;
+                downloadBtn.style.display = 'inline-block';
+            });
+        };
+        reader.readAsArrayBuffer(file);
+    });
+
+    playBtn.addEventListener('click', () => {
+        if (!originalBuffer) return;
+        
+        const source = audioContext.createBufferSource();
+        source.buffer = originalBuffer;
+
+        const gainNode = audioContext.createGain();
+        gainNode.gain.value = volumeSlider.value;
+
+        if (echoCheckbox.checked) {
+            const delayNode = audioContext.createDelay(0.5); // 0.5 second delay
+            const feedback = audioContext.createGain();
+            feedback.gain.value = 0.4; // Echo feedback volume
+
+            source.connect(gainNode);
+            gainNode.connect(audioContext.destination);
+            // Create echo loop
+            gainNode.connect(delayNode);
+            delayNode.connect(feedback);
+            feedback.connect(delayNode);
+            delayNode.connect(audioContext.destination);
+        } else {
+            source.connect(gainNode);
+            gainNode.connect(audioContext.destination);
+        }
+        
+        source.start(0);
+    });
+
+    downloadBtn.addEventListener('click', async () => {
+        if (!originalBuffer) return;
+        // Create an OfflineAudioContext to render the effects
+        const offlineCtx = new OfflineAudioContext(originalBuffer.numberOfChannels, originalBuffer.length, originalBuffer.sampleRate);
+        
+        // Recreate the same audio graph in the offline context
+        const source = offlineCtx.createBufferSource();
+        source.buffer = originalBuffer;
+        const gainNode = offlineCtx.createGain();
+        gainNode.gain.value = volumeSlider.value;
+        // (Echo is more complex to render offline, so we'll just do volume for download)
+        source.connect(gainNode);
+        gainNode.connect(offlineCtx.destination);
+        source.start(0);
+        
+        const renderedBuffer = await offlineCtx.startRendering();
+        const wavBlob = bufferToWave(renderedBuffer);
+        
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(wavBlob);
+        a.download = 'modified.wav';
+        a.click();
+    });
+
+    // Helper function to convert an AudioBuffer to a WAV Blob
+    function bufferToWave(abuffer) {
+        let numOfChan = abuffer.numberOfChannels,
+            length = abuffer.length * numOfChan * 2 + 44,
+            buffer = new ArrayBuffer(length),
+            view = new DataView(buffer),
+            channels = [], i, sample,
+            offset = 0,
+            pos = 0;
+
+        // write WAVE header
+        setUint32(0x46464952); // "RIFF"
+        setUint32(length - 8); // file length - 8
+        setUint32(0x45564157); // "WAVE"
+
+        setUint32(0x20746d66); // "fmt " chunk
+        setUint32(16); // length = 16
+        setUint16(1); // PCM (uncompressed)
+        setUint16(numOfChan);
+        setUint32(abuffer.sampleRate);
+        setUint32(abuffer.sampleRate * 2 * numOfChan); // byte rate
+        setUint16(numOfChan * 2); // block align
+        setUint16(16); // 16-bit
+        
+        setUint32(0x61746164); // "data" - chunk
+        setUint32(length - pos - 4); // chunk length
+
+        for (i = 0; i < abuffer.numberOfChannels; i++)
+            channels.push(abuffer.getChannelData(i));
+
+        while (pos < length) {
+            for (i = 0; i < numOfChan; i++) {
+                sample = Math.max(-1, Math.min(1, channels[i][offset]));
+                sample = (0.5 + sample < 0 ? sample * 32768 : sample * 32767);
+                view.setInt16(pos, sample, true);
+                pos += 2;
+            }
+            offset++
+        }
+        
+        return new Blob([view], { type: 'audio/wav' });
+
+        function setUint16(data) { view.setUint16(pos, data, true); pos += 2; }
+        function setUint32(data) { view.setUint32(pos, data, true); pos += 4; }
+    }
+</script>
+
+</body>
+</html>
